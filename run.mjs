@@ -229,7 +229,7 @@ async function performance() {
       const days = Math.round((Date.parse(`${TODAY}T12:00:00Z`) - Date.parse(`${seenDay}T12:00:00Z`)) / 86400000);
       if (days < INACTIVE_DAYS) continue;
       if (vac.some((v) => v.userId === u.id && v.startDate <= TODAY)) continue;
-      if (off.some((d) => d.userId === u.id && d.status === 'approved')) continue;
+      if (off.some((d) => d.userId === u.id && d.status === 'approved' && d.kind !== 'home')) continue;
       const key = `inactive_${u.id}_${seenDay}`;
       if ((await db.collection('reminders_sent').doc(key).get()).exists) continue;
       fresh.push({ key, u, days, seenDay });
