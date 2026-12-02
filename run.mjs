@@ -513,6 +513,54 @@ async function calendars() {
   }
 }
 
+// ---------------- Calendario del equipo para el jefe (lo sincroniza un script en su Google Calendar «Turnos Redes») ----------------
+const EXT_LABEL = { external_tv: 'TV', external_radio: 'Radio', external_redaccion: 'Redacción' };
+async function teamCalendar() {
+  if (!GIST_TOKEN) return;
+  const ownerUid = (await db.collection('settings').doc('owner').get()).data()?.uid;
+  if (!ownerUid) return;
+  const from = addDays(TODAY, -14);
+  const to = addDays(TODAY, 75);
+  const data = await loadScheduleData(from, to);
+  const evs = [];
+  const first = (u) => u.firstName || (u.displayName || '').split(' ')[0];
+  const seenHoliday = new Set();
+  for (const u of team) {
+    const who = u.displayName || first(u);
+    for (let d = from; d <= to; d = addDays(d, 1)) {
+      const sh = data.shiftOf(u.id, d);
+      if (WORKING.has(sh.shift) && sh.start && sh.end)
+        evs.push({ id: `t-${u.id}-${d}`, title: `${sh.home ? '🏠 ' : ''}${who} · ${SHIFTS[sh.shift].label}`, date: d, start: sh.start, end: sh.end, description: [sh.home ? 'Home office' : '', sh.note || ''].filter(Boolean).join('\n') });
+      else if (sh.shift === 'dayoff') evs.push({ id: `dp-${u.id}-${d}`, title: `${who} · Día pedido`, date: d });
+      else if (EXT_LABEL[sh.shift]) evs.push({ id: `ext-${u.id}-${d}`, title: `${who} · En ${EXT_LABEL[sh.shift]}`, date: d, description: sh.note || '' });
+      if (sh.coverage?.start && sh.coverage?.end)
+        evs.push({ id: `c-${u.id}-${d}`, title: `${who} · ${COVERAGE_TYPES[sh.coverage.type]?.label || 'Cobertura'}${sh.coverage.note ? `: ${sh.coverage.note}` : ''}`, date: d, start: sh.coverage.start, end: sh.coverage.end });
+      if (sh.shift === 'holiday_off' && data.holidayBy[d] && !seenHoliday.has(d)) {
+        seenHoliday.add(d);
+        evs.push({ id: `fer-${d}`, title: `🇦🇷 Feriado: ${data.holidayBy[d].name}`, date: d });
+      }
+    }
+  }
+  data.vacations
+    .filter((v) => v.endDate >= from && v.startDate <= to && byUid[v.userId]?.status === 'approved')
+    .forEach((v) => evs.push({ id: `v-${v.id}`, title: `🌴 ${name(v.userId)} · Vacaciones`, date: v.startDate, endDate: v.endDate }));
+  const json = JSON.stringify({ generado: new Date().toISOString(), desde: from, hasta: to, eventos: evs });
+  const hash = createHash('sha256').update(JSON.stringify(evs)).digest('hex').slice(0, 16);
+  const ref = db.collection('users').doc(ownerUid).collection('private').doc('teamCalendar');
+  const cur = (await ref.get()).data();
+  if (cur?.hash === hash) return;
+  if (cur?.gistId) {
+    await gistApi('PATCH', `/gists/${cur.gistId}`, { files: { [cur.file]: { content: json } } });
+    await ref.update({ hash, updatedAt: FieldValue.serverTimestamp() });
+  } else {
+    const me = await gistApi('GET', '/user');
+    const file = `tvl-equipo-${randomBytes(10).toString('hex')}.json`;
+    const g = await gistApi('POST', '/gists', { public: false, description: 'Horarios del equipo TVL Redes', files: { [file]: { content: json } } });
+    await ref.set({ gistId: g.id, file, url: `https://gist.githubusercontent.com/${me.login}/${g.id}/raw/${file}`, hash, updatedAt: FieldValue.serverTimestamp() });
+  }
+  stats.calendars++;
+}
+
 // ---------------- 1b1) Aviso la tarde anterior a un feriado que la persona trabaja ----------------
 async function holidayEve() {
   if (NOW.hour < 18) return;
@@ -746,11 +794,11 @@ async function keepAlive() {
   await markDone('lastKeepAlive', TODAY.slice(0, 7));
 }
 
-const steps = { reminders, projectDocReminders, capsuleReminders, performance, overtimeSuggestions, accountCoverage, holidayEve, gapAlerts, taskHandover, postitReminders, weeklySummary, pushPending, calendars, syncDevices, backup, cleanup, keepAlive, scheduledAnnouncements };
+const steps = { teamCalendar, reminders, projectDocReminders, capsuleReminders, performance, overtimeSuggestions, accountCoverage, holidayEve, gapAlerts, taskHandover, postitReminders, weeklySummary, pushPending, calendars, syncDevices, backup, cleanup, keepAlive, scheduledAnnouncements };
 let failed = false;
 for (const [k, fn] of Object.entries(steps)) {
   // Calendarios y dispositivos: una vez por hora como máximo (la primera pasada de cada hora) o si se fuerza.
-  if ((k === 'calendars' || k === 'syncDevices') && STATE.calendarsHour === HOUR_KEY && !process.env.FORCE_CALENDARS) continue;
+  if ((k === 'calendars' || k === 'syncDevices' || k === 'teamCalendar') && STATE.calendarsHour === HOUR_KEY && !process.env.FORCE_CALENDARS) continue;
   try {
     await fn();
   } catch (e) {
