@@ -15,6 +15,7 @@ import { periodLabel, periodOf, periodRange } from './lib/overtime.js';
 import { findGaps, gapText } from './lib/gaps.js';
 import { wantsPush } from './lib/notifPrefs.js';
 import { uncoveredAccounts } from './lib/accountCoverage.js';
+import { dutyOnDate } from './lib/extraDuties.js';
 
 const TZ = 'America/Argentina/Buenos_Aires';
 const APP_URL = 'https://tvl-redes.web.app';
@@ -333,7 +334,7 @@ async function capsuleReminders() {
 // ---------------- 1b) Resumen de la semana (lunes) ----------------
 const DAY_SHORT = { mon: 'Lun', tue: 'Mar', wed: 'Mié', thu: 'Jue', fri: 'Vie', sat: 'Sáb', sun: 'Dom' };
 async function loadScheduleData(from, to) {
-  const [schedules, weekendCfg, holidays, vacations, events, reps, settings, assignments] = await Promise.all([
+  const [schedules, weekendCfg, holidays, vacations, events, reps, settings, assignments, duties] = await Promise.all([
     snap(db.collection('schedules')),
     snap(db.collection('weekend_config')),
     snap(db.collection('holidays').where('date', '>=', from)),
@@ -342,6 +343,7 @@ async function loadScheduleData(from, to) {
     snap(db.collection('replacements').where('endDate', '>=', from)),
     db.collection('settings').doc('shifts').get(),
     snap(db.collection('assignments').where('endDate', '>=', from)),
+    snap(db.collection('extra_duties').where('endDate', '>=', from)),
   ]);
   const scheduleById = Object.fromEntries(schedules.map((x) => [x.id, x]));
   const weekendBy = Object.fromEntries(weekendCfg.map((w) => [w.id, w]));
@@ -359,7 +361,7 @@ async function loadScheduleData(from, to) {
       assignments,
       defaults,
     });
-  return { vacations, events: events.filter((e) => e.status !== 'pending' && (e.endDate || e.date) >= from && e.date <= to), reps, holidayBy, shiftOf };
+  return { duties, vacations, events: events.filter((e) => e.status !== 'pending' && (e.endDate || e.date) >= from && e.date <= to), reps, holidayBy, shiftOf };
 }
 
 async function weeklySummary() {
@@ -382,6 +384,10 @@ async function weeklySummary() {
       else txt = 'Sin asignar';
       if (sh.shift !== 'none') anything = true;
       if (sh.coverage?.start) txt += ` + ${COVERAGE_TYPES[sh.coverage.type]?.short || 'Cobertura'} ${sh.coverage.start} a ${sh.coverage.end}`;
+      data.duties.filter((x) => x.userId === u.id && dutyOnDate(x, d)).forEach((x) => {
+        txt += ` + 💼 ${x.role} (${x.sector}) ${x.start} a ${x.end}`;
+        anything = true;
+      });
       lines.push(`${label}: ${txt}`);
     }
     const ev = data.events.filter((e) => (e.assigneeIds || []).includes(u.id));
@@ -481,6 +487,9 @@ async function calendars() {
       const s = data.shiftOf(u.id, d);
       if (WORKING.has(s.shift) && s.start) ev.push(vevent({ uid: `turno-${u.id}-${d}`, summary: `Turno ${SHIFTS[s.shift].label}`, description: s.note, date: d, start: s.start, end: s.end }));
       if (s.shift === 'holiday_off') ev.push(vevent({ uid: `feriado-${u.id}-${d}`, summary: `Feriado: ${holidayBy[d]?.name || ''}`, date: d }));
+      data.duties
+        .filter((x) => x.userId === u.id && dutyOnDate(x, d))
+        .forEach((x) => ev.push(vevent({ uid: `funcion-${x.id}-${d}`, summary: `💼 ${x.role} (${x.sector})`, description: x.note || 'Función adicional', date: d, start: x.start, end: x.end })));
       if (s.coverage?.start) ev.push(vevent({ uid: `cobertura-${u.id}-${d}`, summary: `${COVERAGE_TYPES[s.coverage.type]?.label || 'Cobertura'}${s.coverage.note ? `: ${s.coverage.note}` : ''}`, date: d, start: s.coverage.start, end: s.coverage.end }));
     }
     vacations
@@ -533,6 +542,9 @@ async function teamCalendar() {
         evs.push({ id: `t-${u.id}-${d}`, title: `${sh.home ? '🏠 ' : ''}${who} · ${SHIFTS[sh.shift].label}`, date: d, start: sh.start, end: sh.end, description: [sh.home ? 'Home office' : '', sh.note || ''].filter(Boolean).join('\n') });
       else if (sh.shift === 'dayoff') evs.push({ id: `dp-${u.id}-${d}`, title: `${who} · Día pedido`, date: d });
       else if (EXT_LABEL[sh.shift]) evs.push({ id: `ext-${u.id}-${d}`, title: `${who} · En ${EXT_LABEL[sh.shift]}`, date: d, description: sh.note || '' });
+      data.duties
+        .filter((x) => x.userId === u.id && dutyOnDate(x, d))
+        .forEach((x) => evs.push({ id: `fa-${x.id}-${d}`, title: `💼 ${who} · ${x.role} (${x.sector})`, date: d, start: x.start, end: x.end, description: `Función adicional${x.note ? `\n${x.note}` : ''}` }));
       if (sh.coverage?.start && sh.coverage?.end)
         evs.push({ id: `c-${u.id}-${d}`, title: `${who} · ${COVERAGE_TYPES[sh.coverage.type]?.label || 'Cobertura'}${sh.coverage.note ? `: ${sh.coverage.note}` : ''}`, date: d, start: sh.coverage.start, end: sh.coverage.end });
       if (sh.shift === 'holiday_off' && data.holidayBy[d] && !seenHoliday.has(d)) {
