@@ -15,7 +15,7 @@ import { periodLabel, periodOf, periodRange } from './lib/overtime.js';
 import { findGaps, gapText } from './lib/gaps.js';
 import { wantsPush } from './lib/notifPrefs.js';
 import { uncoveredAccounts } from './lib/accountCoverage.js';
-import { dutyOnDate } from './lib/extraDuties.js';
+import { dutyApproved, dutyOnDate } from './lib/extraDuties.js';
 
 const TZ = 'America/Argentina/Buenos_Aires';
 const APP_URL = 'https://tvl-redes.web.app';
@@ -361,7 +361,7 @@ async function loadScheduleData(from, to) {
       assignments,
       defaults,
     });
-  return { duties, vacations, events: events.filter((e) => e.status !== 'pending' && (e.endDate || e.date) >= from && e.date <= to), reps, holidayBy, shiftOf };
+  return { duties: duties.filter(dutyApproved), vacations, events: events.filter((e) => e.status !== 'pending' && (e.endDate || e.date) >= from && e.date <= to), reps, holidayBy, shiftOf };
 }
 
 async function weeklySummary() {
